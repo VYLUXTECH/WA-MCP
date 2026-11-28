@@ -1,7 +1,7 @@
 {
   "name": "vylux-wa-mcp",
   "version": "3.0.0",
-  "description": "MCP server that gives AI agents full, safe access to a WhatsApp account via Baileys \u2014 52 tools: messaging, groups, channels, AI auto-reply, anti-ban pacing, profile & privacy control. By VYLUX TECH.",
+  "description": "WhatsApp for AI agents \u2014 MCP server with 84 tools and multi-number support: messaging, voice notes, status, E2EE polls, live location, rules engine, AI auto-reply, webhooks, real voice calls. Run `npx vylux-wa-mcp` to start. By VYLUX TECH.",
   "type": "commonjs",
   "main": "src/index.js",
   "bin": {
@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "node src/index.js",
-    "pair": "node src/pair.js"
+    "pair": "node src/pair.js",
+    "prepublishOnly": "node --check src/index.js && node --check src/wa.js && node --check src/zapo-calls.js && node --check src/pair.js"
   },
   "engines": {
     "node": ">=20"
@@ -30,19 +31,20 @@
     "mcp",
     "model-context-protocol",
     "baileys",
+    "zapo-js",
+    "ai-agents",
     "claude",
-    "ai-agent",
-    "vylux",
     "chatbot",
-    "automation"
+    "automation",
+    "vylux"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Jalalkhan96/whatsapp-baileys-mcp.git"
+    "url": "git+https://github.com/VYLUXTECH/WA-MCP.git"
   },
-  "homepage": "https://github.com/Jalalkhan96/whatsapp-baileys-mcp#readme",
+  "homepage": "https://github.com/VYLUXTECH/WA-MCP#readme",
   "bugs": {
-    "url": "https://github.com/Jalalkhan96/whatsapp-baileys-mcp/issues"
+    "url": "https://github.com/VYLUXTECH/WA-MCP/issues"
   },
   "optionalDependencies": {
     "@roamhq/wrtc": "^0.10.0",
@@ -50,5 +52,19 @@
     "@zapo-js/voip": "^1.4.0",
     "better-sqlite3": "^13.2.0",
     "zapo-js": "^1.12.2"
-  }
+  },
+  "files": [
+    "src/index.js",
+    "src/wa.js",
+    "src/zapo-calls.js",
+    "src/pair.js",
+    "src/pair-core.js",
+    "src/pair-live.js",
+    "src/wa-merged.js",
+    "src/zip-session.js",
+    "src/autoreply.example.json",
+    "pair-page/",
+    "README.md",
+    "LICENSE"
+  ]
 }
