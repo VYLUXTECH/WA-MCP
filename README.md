@@ -88,6 +88,17 @@ is stored locally and reused. **Your session never leaves your machine.**
 
 **Integrations** — `wa_webhook` (POST every incoming message to your own URL — build anything on top)
 
+## Claude Code plugin / Skills pack
+
+Prefer skills over MCP tools? This repo ships **`plugins/vylux-wa/`** — a
+Claude Code plugin with 5 task-oriented skills (send-messages,
+customer-service, groups-channels, voice-calls, automation-broadcasts) that
+teach any agent to drive WhatsApp properly, including the guardrails.
+
+```bash
+claude plugin add VYLUXTECH/WA-MCP     # or copy plugins/vylux-wa into ~/.claude/plugins
+```
+
 ## Quick start
 
 ```bash

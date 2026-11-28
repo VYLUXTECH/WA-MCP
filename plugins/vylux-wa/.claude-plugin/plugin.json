@@ -1,0 +1,12 @@
+{
+  "name": "vylux-wa",
+  "version": "3.0.0",
+  "description": "Operate a WhatsApp account like a pro: send messages, voice notes and stickers, run customer-service auto-replies with rules and AI, manage groups and channels, post statuses, vote on polls, share live location, broadcast on schedules, and handle real voice calls. Works with the VYLUX WA-MCP server.",
+  "author": { "name": "VYLUX TECH", "url": "https://vyluxtech.com/" },
+  "homepage": "https://github.com/VYLUXTECH/WA-MCP",
+  "repository": "https://github.com/VYLUXTECH/WA-MCP",
+  "license": "MIT",
+  "keywords": ["whatsapp", "mcp", "wa-mcp", "messaging", "automation", "customer-service", "broadcast", "voice-calls"],
+  "documentationUrl": "https://github.com/VYLUXTECH/WA-MCP#readme",
+  "supportUrl": "https://github.com/VYLUXTECH/WA-MCP/issues"
+}
