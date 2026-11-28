@@ -11,3 +11,4 @@ zapo-data/
 src/autoreply.json
 src/rules.json
 src/webhook.json
+src/broadcasts.json

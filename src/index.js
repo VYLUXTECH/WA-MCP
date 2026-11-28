@@ -51,7 +51,7 @@ const normJid = (t) => {
 };
 
 function buildServer() {
-const server = new McpServer({ name: 'vylux-wa-mcp', version: '2.3.0' });
+const server = new McpServer({ name: 'vylux-wa-mcp', version: '3.0.0' });
 // WA_ALLOWED_TOOLS — comma-separated allowlist (e.g. "wa_status,wa_send_text,wa_list_chats").
 // Unlisted tools are simply not exposed to the AI client. Empty/unset = all tools.
 const ALLOWED = (process.env.WA_ALLOWED_TOOLS || '').split(',').map(t => t.trim()).filter(Boolean);
@@ -64,7 +64,8 @@ if (ALLOWED.length) {
 }
 
 server.tool('wa_status', 'Connection status of the WhatsApp session (connected account, pairing state, chats known).',
-  {}, async () => ok(Object.assign(wa.getStatus(), { owner_number: process.env.WA_OWNER_NUMBER || undefined })));
+  { profile: z.string().optional().describe('Profile name (v3 multi-number). Omit = active profile') },
+  async ({ profile }) => ok(Object.assign(wa.getStatus(profile), { owner_number: process.env.WA_OWNER_NUMBER || undefined, profiles: wa.listProfiles().map(p => ({ name: p.profile, status: p.status, active: p.active })) })));
 
 server.tool('wa_profile_picture', 'Get the current WhatsApp profile picture URL for a JID (user, group or channel). Returns null when the target has no picture or it is private.',
   { jid: z.string().describe('Full JID ...@s.whatsapp.net / ...@g.us / ...@newsletter, or a phone number') },
@@ -582,6 +583,116 @@ server.tool('wa_live_location', 'Share live (moving) location in a chat: start a
     audit('live_location_stop', { chat: jid });
     return ok({ stopped: true, chat: jid });
   });
+
+// ───────────────────── v3.0: multi-number profiles ─────────────────────
+
+server.tool('wa_profile_list', 'List every connected WhatsApp number (profile) in this server: status, which is active, chats known. All profiles run in parallel.',
+  {}, async () => ok({ active: wa.activeProfile(), profiles: wa.listProfiles() }));
+
+server.tool('wa_profile_add', 'Add + pair ANOTHER WhatsApp number as a new profile (its own linked device, pacing budget and store). Returns a pairing code — enter it on that phone.',
+  { name: z.string().describe('Short profile name (letters/digits/-/_), e.g. "sales" or "support"'),
+    phone: z.string().describe('That number in international format, no +') },
+  async ({ name, phone }) => {
+    if (!/^[a-z0-9_-]{1,24}$/i.test(name)) return fail('profile name: letters, digits, - and _ only (max 24)');
+    if (name === 'default') return fail('use a different name — "default" is the main number');
+    const sess = wa.getProfile(name);
+    sess.phone = String(phone).replace(/\D/g, '');
+    await sess.connect();
+    await new Promise(r => setTimeout(r, 3000));
+    audit('profile_add', { name, phone: sess.phone });
+    return ok({ added: name, phone: sess.phone, status: sess.status, pairing_code: sess.pairingCode || null,
+      note: sess.pairingCode ? 'enter ' + sess.pairingCode + ' on that phone within ~60s (Linked devices → Link with phone number)' : 'check wa_profile_list for the code/status' });
+  });
+
+server.tool('wa_profile_switch', 'Switch the ACTIVE profile — all other tools (send, read, groups…) then operate on that number. Every profile stays connected in the background.',
+  { name: z.string().describe('Profile name from wa_profile_list') },
+  async ({ name }) => {
+    const prev = wa.activeProfile();
+    wa.setActiveProfile(name);
+    audit('profile_switch', { from: prev, to: name });
+    return ok({ switched: name, previous: prev, status: wa.getStatus(name) });
+  });
+
+server.tool('wa_profile_remove', 'Log out and delete a profile (its session files are removed). The default profile cannot be removed. Requires confirm.',
+  { name: z.string().describe('Profile name to remove'),
+    confirm: z.boolean().describe('Must be true') },
+  async ({ name, confirm }) => {
+    if (!confirm) return fail('refused: pass confirm=true to remove a profile');
+    if (name === 'default') return fail('the default profile cannot be removed');
+    wa.removeProfile(name);
+    audit('profile_remove', { name });
+    return ok({ removed: name, remaining: wa.listProfiles().map(p => p.profile) });
+  });
+
+// ───────────────────── v3.0: scheduled broadcasts ─────────────────────
+
+const BCAST_FILE = path.join(__dirname, 'broadcasts.json');
+function readBroadcasts() { try { return JSON.parse(fs.readFileSync(BCAST_FILE, 'utf8')); } catch (_) { return { items: [] }; } }
+function writeBroadcasts(b) { fs.writeFileSync(BCAST_FILE, JSON.stringify(b, null, 2)); }
+
+server.tool('wa_broadcast_schedule', 'Schedule a recurring broadcast: one message to many chats/groups on a daily or weekly schedule (or once). Paced per anti-ban rules. Runs inside this server.',
+  { name: z.string().optional().describe('Broadcast name (for management)'),
+    text: z.string().describe('The message to broadcast'),
+    targets: z.array(z.string()).min(1).describe('Phone numbers / group JIDs (max 60, paced 1.5s apart)'),
+    repeat: z.enum(['none', 'daily', 'weekly']).optional().describe('none = one-off (default), daily, weekly'),
+    at: z.string().optional().describe('First send time, ISO (e.g. 2026-12-01T09:00:00+03:00) — required for daily/weekly'),
+    delay_minutes: z.number().optional().describe('Or send once after N minutes (alternative to at)'),
+    profile: z.string().optional().describe('Which profile/number sends it (default: active)') },
+  async ({ name, text, targets, repeat, at, delay_minutes, profile }) => {
+    if (repeat && repeat !== 'none' && !at) return fail('daily/weekly broadcasts need at (ISO time)');
+    let when;
+    if (at) { when = Date.parse(at); if (isNaN(when)) return fail('bad at time: ' + at); }
+    else when = Date.now() + (delay_minutes ? delay_minutes * 60000 : 60000);
+    const b = readBroadcasts();
+    const id = 'b' + Date.now().toString(36);
+    b.items.push({ id, name: name || 'broadcast', text, targets: targets.slice(0, 60), repeat: repeat || 'none', at: when, profile: profile || wa.activeProfile(), created: Date.now(), last_sent: null, runs: 0 });
+    writeBroadcasts(b);
+    audit('broadcast_schedule', { id, targets: targets.length, repeat: repeat || 'none' });
+    return ok({ scheduled: true, id, targets: targets.length, repeat: repeat || 'none', next_at: new Date(when).toISOString() });
+  });
+
+server.tool('wa_broadcast_list', 'List all scheduled broadcasts.',
+  {}, async () => {
+    const b = readBroadcasts();
+    return ok({ count: b.items.length, broadcasts: b.items.map(x => ({ id: x.id, name: x.name, targets: x.targets.length, repeat: x.repeat, next_at: new Date(x.at).toISOString(), runs: x.runs || 0, profile: x.profile })) });
+  });
+
+server.tool('wa_broadcast_cancel', 'Cancel a scheduled broadcast by id.',
+  { id: z.string().describe('Broadcast id from wa_broadcast_list') },
+  async ({ id }) => {
+    const b = readBroadcasts();
+    const before = b.items.length;
+    b.items = b.items.filter(x => x.id !== id);
+    if (b.items.length === before) return fail('broadcast not found: ' + id);
+    writeBroadcasts(b);
+    audit('broadcast_cancel', { id });
+    return ok({ cancelled: id });
+  });
+
+// broadcast runner (30s tick)
+setInterval(async () => {
+  const b = readBroadcasts();
+  let changed = false;
+  for (const item of b.items) {
+    if (Date.now() < item.at) continue;
+    try {
+      const sess = wa.getProfile(item.profile || 'default');
+      const sock = sess.requireSock();
+      for (const t of item.targets) {
+        try { await sock.sendMessage(normJid(t), { text: item.text }); } catch (e) { console.error('[broadcast] send failed to', t, e.message); }
+        await new Promise(r => setTimeout(r, 1500));
+      }
+      item.runs = (item.runs || 0) + 1;
+      item.last_sent = Date.now();
+      if (item.repeat === 'daily') item.at += 86400000;
+      else if (item.repeat === 'weekly') item.at += 7 * 86400000;
+      else item.done = true;
+      changed = true;
+      audit('broadcast_sent', { id: item.id, targets: item.targets.length });
+    } catch (e) { console.error('[broadcast] run failed:', e.message); }
+  }
+  if (changed) writeBroadcasts({ items: b.items.filter(x => !x.done) });
+}, 30000).unref();
 
 // ───────────────────────── end VYLUX upgrades ─────────────────────────
 
@@ -1267,7 +1378,7 @@ return server;
 }
 
 (async () => {
-  wa.connect().catch((e) => console.error('[wa-mcp] connect failed:', e.message));
+  wa.connectAll().catch((e) => console.error('[wa-mcp] connectAll failed:', e.message));
   const port = parseInt(process.env.WA_MCP_HTTP_PORT || '', 10);
   if (port) {
     // Hosted mode: stateless Streamable HTTP transport + /health.

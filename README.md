@@ -44,6 +44,8 @@ is stored locally and reused. **Your session never leaves your machine.**
 | **Owner notify + VIPs** | First-time contacts and VIPs ping the owner instantly |
 | **Human handoff** | When the owner replies manually, automation pauses for that chat (default 2h) — no double-replying |
 | **URL media** | Send images/videos/audio/documents straight from a URL — "generate a logo and WhatsApp it to me" just works |
+| **Multi-number (v3)** | Run **several WhatsApp numbers in one server** — each with its own session, pacing budget, stats and store. `wa_profile_add` pairs a new number, `wa_profile_switch` moves all tools to it, everything stays connected in parallel |
+| **Scheduled broadcasts** | One message → up to 60 chats, once/daily/weekly, paced and cancellable |
 | **Status posting** | Post text/image/video stories to your status |
 | **E2EE poll voting** | Vote on polls with the exact WhatsApp key derivation |
 | **Live location** | Start, update and stop moving-location sharing |
@@ -51,7 +53,7 @@ is stored locally and reused. **Your session never leaves your machine.**
 | **Custom pairing code** | Pair with a memorable code — default `VYLUXMCP` |
 | **REAL voice calls** | Optional `zapo-js` layer answers/rejects/ends **actual WhatsApp calls** (WebRTC, MLow codec) — the one thing Baileys can't do. Auto-policy or manual `wa_call_action` |
 
-## The tools (77)
+## The tools (84)
 
 **Messaging** — `wa_status` · `wa_send_text` · `wa_send_image` · `wa_send_video` · `wa_send_audio` (voice notes) · `wa_send_document` · `wa_send_poll` · `wa_send_location` · `wa_send_contact` · `wa_send_sticker` · `wa_forward_message` · `wa_delete_message` · `wa_edit_message` · `wa_pin_message` · `wa_react` · `wa_read_messages` · `wa_search_messages` · `wa_typing`
 
@@ -64,6 +66,10 @@ is stored locally and reused. **Your session never leaves your machine.**
 **Rules & handoff** — `wa_rule_add` · `wa_rule_list` · `wa_rule_delete` · `wa_vip_add` · `wa_handoff`
 
 **Status, polls & location** — `wa_post_status` · `wa_poll_list` · `wa_poll_vote` (E2EE) · `wa_live_location`
+
+**Multi-number (v3)** — `wa_profile_list` · `wa_profile_add` · `wa_profile_switch` · `wa_profile_remove`
+
+**Broadcasts** — `wa_broadcast_schedule` · `wa_broadcast_list` · `wa_broadcast_cancel`
 
 **Automation & account** — `wa_schedule_send` · `wa_list_scheduled` · `wa_cancel_scheduled` · `wa_autoreply` · `wa_update_profile` · `wa_privacy` · `wa_profile_picture` · `wa_download_media` · `wa_chat_modify` · `wa_block_user` · `wa_blocklist` · `wa_contacts_check` · `wa_business_profile` · `wa_fetch_status` · `wa_dm_ephemeral` · `wa_export_session_zip` · `wa_health` · `wa_qr` · `wa_logout`
 
@@ -150,6 +156,20 @@ number, enter code `VYLUXMCP` on the phone, done. Now:
 
 Messaging stays on Baileys (one linked device), calls on zapo (the second) —
 clean separation, no interference.
+
+## Multi-number (v3.0)
+
+One server, many WhatsApp numbers:
+
+```
+wa_profile_add  { name: "sales",   phone: "2567..." }   → pairing code → enter on that phone
+wa_profile_add  { name: "support", phone: "2567..." }   → pairing code → enter on that phone
+wa_profile_switch { name: "sales" }                      → all 84 tools now act on "sales"
+```
+
+- Every profile = its own linked device, session dir, anti-ban pacing budget, stats and message store
+- All profiles stay connected in parallel — auto-reply, rules and webhooks fire per profile
+- `wa_status` shows the whole registry; `wa_profile_remove` logs out and cleans up
 
 ## Safety model
 
