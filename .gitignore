@@ -6,3 +6,5 @@ audit.log
 *.log
 .env
 data/
+zapo-data/
+src/autoreply.json
