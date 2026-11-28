@@ -7,6 +7,17 @@
 <p align="center"><b>Give your AI agent real, safe access to a WhatsApp account.</b></p>
 
 <p align="center">
+  <a href="https://github.com/VYLUXTECH/WA-MCP/releases"><img src="https://img.shields.io/github/v/release/VYLUXTECH/WA-MCP?color=%232DD4BF&label=version&logo=github" alt="Release"/></a>
+  <a href="https://github.com/VYLUXTECH/WA-MCP/stargazers"><img src="https://img.shields.io/github/stars/VYLUXTECH/WA-MCP?color=%23A855F7&logo=github" alt="Stars"/></a>
+  <a href="https://github.com/VYLUXTECH/WA-MCP/blob/main/LICENSE"><img src="https://img.shields.io/github/license/VYLUXTECH/WA-MCP?color=%233B82F6" alt="MIT License"/></a>
+  <img src="https://img.shields.io/badge/tools-84-%2322D3EE?logo=visualstudio&logoColor=white" alt="84 tools"/>
+  <img src="https://img.shields.io/badge/numbers-multi--number%20(v3)-%23F472D0" alt="Multi-number"/>
+  <img src="https://img.shields.io/badge/calls-real%20voice%20(zapo--js)-%23EC4899" alt="Real calls"/>
+  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-20%2B-339933?logo=nodedotjs&logoColor=white" alt="Node 20+"/></a>
+  <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-compatible-black?logo=anthropic" alt="MCP"/></a>
+</p>
+
+<p align="center">
   <a href="https://render.com/deploy?repo=https://github.com/VYLUXTECH/WA-MCP"><img src="https://render.com/images/deploy-to-render-button.svg" alt="Deploy to Render" height="26"/></a>
   <a href="https://railway.app/new/template?template=https://github.com/VYLUXTECH/WA-MCP"><img src="https://railway.app/button.svg" alt="Deploy on Railway" height="26"/></a>
 </p>
