@@ -34,13 +34,14 @@ is stored locally and reused. **Your session never leaves your machine.**
 | **`wa_update_profile`** | Set profile name, about and photo programmatically |
 | **`wa_autoreply`** | Business auto-responder: business hours (inside/outside texts), per-sender cooldown, DMs only |
 | **`wa_health`** | Uptime, send/receive counters, pacing state — for monitoring |
+| **Webhooks** | `wa_webhook` — every incoming message POSTed to your URL as JSON. Build your own bots on top |
 | **Docker** | One `docker compose up` with a persistent volume |
 | **Custom pairing code** | Pair with a memorable code — default `VYLUXMCP` |
 | **REAL voice calls** | Optional `zapo-js` layer answers/rejects/ends **actual WhatsApp calls** (WebRTC, MLow codec) — the one thing Baileys can't do. Auto-policy or manual `wa_call_action` |
 
-## The tools (52)
+## The tools (68)
 
-**Messaging** — `wa_status` · `wa_send_text` · `wa_send_image` · `wa_send_document` · `wa_send_poll` · `wa_send_location` · `wa_send_contact` · `wa_send_sticker` · `wa_forward_message` · `wa_delete_message` · `wa_edit_message` · `wa_pin_message` · `wa_react` · `wa_read_messages` · `wa_typing`
+**Messaging** — `wa_status` · `wa_send_text` · `wa_send_image` · `wa_send_video` · `wa_send_audio` (voice notes) · `wa_send_document` · `wa_send_poll` · `wa_send_location` · `wa_send_contact` · `wa_send_sticker` · `wa_forward_message` · `wa_delete_message` · `wa_edit_message` · `wa_pin_message` · `wa_react` · `wa_read_messages` · `wa_search_messages` · `wa_typing`
 
 **Broadcasts** — `wa_broadcast_chats` (≤60, paced) · `wa_broadcast_groups` (≤60, paced) · `wa_broadcast_channels` (≤20, paced)
 
@@ -48,9 +49,11 @@ is stored locally and reused. **Your session never leaves your machine.**
 
 **Channels (Newsletters)** — `wa_channel_info` · `wa_create_channel` · `wa_update_channel` · `wa_set_channel_picture` · `wa_channel_remove_picture` · `wa_post_channel` · `wa_channel_subscription` · `wa_channel_subscribers` · `wa_channel_fetch_messages` · `wa_channel_admins` · `wa_channel_delete`
 
-**Automation & account** — `wa_schedule_send` · `wa_list_scheduled` · `wa_cancel_scheduled` · `wa_autoreply` · `wa_update_profile` · `wa_privacy` · `wa_profile_picture` · `wa_download_media` · `wa_chat_modify` · `wa_block_user` · `wa_export_session_zip` · `wa_health` · `wa_qr`
+**Automation & account** — `wa_schedule_send` · `wa_list_scheduled` · `wa_cancel_scheduled` · `wa_autoreply` · `wa_update_profile` · `wa_privacy` · `wa_profile_picture` · `wa_download_media` · `wa_chat_modify` · `wa_block_user` · `wa_blocklist` · `wa_contacts_check` · `wa_business_profile` · `wa_fetch_status` · `wa_dm_ephemeral` · `wa_export_session_zip` · `wa_health` · `wa_qr` · `wa_logout`
 
-**Calls (optional, via zapo-js)** — `wa_calls` · `wa_calls_pair` · `wa_call_action`
+**Calls (optional, via zapo-js)** — `wa_calls` · `wa_calls_pair` · `wa_call_action` · `wa_call_policy`
+
+**Integrations** — `wa_webhook` (POST every incoming message to your own URL — build anything on top)
 
 ## Quick start
 

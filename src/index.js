@@ -234,6 +234,145 @@ server.tool('wa_call_action', 'Accept, reject or end a WhatsApp call by id (or "
     action: z.enum(['accept', 'reject', 'end']).describe('What to do with the call') },
   async ({ call_id, action }) => ok(await zapoCalls.action(call_id, action)));
 
+server.tool('wa_send_audio', 'Send an audio file as a voice note (push-to-talk, with waveform) or as a regular audio message.',
+  { to: z.string().describe('Phone number, group JID or channel JID'),
+    file: z.string().describe('Absolute path to an audio file (opus/ogg recommended for voice notes, mp3/m4a for audio)'),
+    ptt: z.boolean().optional().describe('true = send as a voice note (push-to-talk), default true'),
+    duration: z.number().int().optional().describe('Duration in seconds (shown in the bubble)') },
+  async ({ to, file, ptt, duration }) => {
+    const s = wa.requireSock();
+    const jid = normJid(to);
+    const buf = fs.readFileSync(file);
+    const payload = { audio: buf, ptt: ptt !== false, mimetype: 'audio/ogg; codecs=opus' };
+    if (duration) payload.duration = duration;
+    const r = await s.sendMessage(jid, payload);
+    audit('send_audio', { to: jid, file, ptt: ptt !== false });
+    return ok({ sent: true, to: jid, message_id: r && r.key && r.key.id });
+  });
+
+server.tool('wa_send_video', 'Send a video file with an optional caption (can send as a round video note).',
+  { to: z.string().describe('Phone number, group JID or channel JID'),
+    file: z.string().describe('Absolute path to an mp4 video'),
+    caption: z.string().optional().describe('Caption text'),
+    video_note: z.boolean().optional().describe('true = send as a round video note (like a voice note but video)') },
+  async ({ to, file, caption, video_note }) => {
+    const s = wa.requireSock();
+    const jid = normJid(to);
+    const buf = fs.readFileSync(file);
+    const payload = { video: buf, caption: caption || undefined, mimetype: 'video/mp4' };
+    if (video_note) { payload.ptt = false; payload.round = true; }
+    const r = await s.sendMessage(jid, payload);
+    audit('send_video', { to: jid, file });
+    return ok({ sent: true, to: jid, message_id: r && r.key && r.key.id });
+  });
+
+server.tool('wa_search_messages', 'Search every stored message across ALL chats (the on-disk store) by keyword. Returns chat, sender, text and message id — great for "what did John say about X".',
+  { query: z.string().describe('Text to search for (case-insensitive)'),
+    limit: z.number().int().min(1).max(50).optional().describe('Max results (default 10)') },
+  async ({ query, limit }) => {
+    const q = query.toLowerCase();
+    const dir = path.join(process.env.WA_SESSION_DIR || path.join(__dirname, '..', 'session'), 'store');
+    if (!fs.existsSync(dir)) return ok({ results: [], note: 'store empty — messages are stored while the session is connected' });
+    const out = [];
+    for (const chat of fs.readdirSync(dir)) {
+      const cdir = path.join(dir, chat);
+      for (const f of fs.readdirSync(cdir).sort().reverse()) {
+        try {
+          const m = JSON.parse(fs.readFileSync(path.join(cdir, f), 'utf8'));
+          const mm = m.message || {};
+          const text = mm.conversation || (mm.extendedTextMessage && mm.extendedTextMessage.text) || '';
+          if (text && text.toLowerCase().includes(q)) {
+            out.push({ chat: chat.replace(/_/g, '@').replace(/@s@whatsapp@net/, '@s.whatsapp.net').replace(/@g@us/, '@g.us'),
+              id: m.key.id, from: m.key.fromMe ? 'me' : (m.key.participant || chat), text: text.slice(0, 200) });
+            if (out.length >= (limit || 10)) break;
+          }
+        } catch (_) {}
+      }
+      if (out.length >= (limit || 10)) break;
+    }
+    return ok({ query, count: out.length, results: out });
+  });
+
+server.tool('wa_contacts_check', 'Check which phone numbers are registered on WhatsApp before messaging them (prevents failed sends).',
+  { numbers: z.array(z.string()).describe('Phone numbers in international format, no +') },
+  async ({ numbers }) => {
+    const s = wa.requireSock();
+    const res = await s.onWhatsApp(...numbers.map(n => String(n).replace(/\D/g, '')));
+    return ok({ checked: numbers.length, results: res.map(r => ({ number: r.jid && r.jid.split('@')[0], on_whatsapp: r.exists, jid: r.jid })) });
+  });
+
+server.tool('wa_blocklist', 'List everyone this number has blocked.',
+  {}, async () => {
+    const s = wa.requireSock();
+    const r = await s.fetchBlocklist();
+    return ok({ blocked: (r && r.blocklist) || [] });
+  });
+
+server.tool('wa_business_profile', 'Fetch the WhatsApp Business profile of a contact or your own number (description, website, email, address, business hours when set).',
+  { jid: z.string().optional().describe('Phone number or JID (omit = your own business profile)') },
+  async ({ jid }) => {
+    const s = wa.requireSock();
+    const target = jid ? normJid(jid) : s.user.id;
+    const r = await s.getBusinessProfile(target);
+    return ok({ jid: target, profile: r || null, note: r ? null : 'not a business account (or no profile set)' });
+  });
+
+server.tool('wa_fetch_status', 'Read a contact\'s About text (the "status" line under their name).',
+  { jid: z.string().describe('Phone number or JID') },
+  async ({ jid }) => {
+    const s = wa.requireSock();
+    const r = await s.fetchStatus(normJid(jid));
+    const first = r && r[0];
+    return ok({ jid: normJid(jid), about: first && first.status || null });
+  });
+
+server.tool('wa_dm_ephemeral', 'Turn disappearing messages on/off for a DM: off, 24h, 7 days or 90 days.',
+  { chat: z.string().describe('Phone number or JID'),
+    duration: z.enum(['off', '24h', '7d', '90d']).describe('Disappearing timer') },
+  async ({ chat, duration }) => {
+    const s = wa.requireSock();
+    const jid = normJid(chat);
+    const seconds = { off: 0, '24h': 86400, '7d': 604800, '90d': 7776000 }[duration];
+    await s.sendMessage(jid, { ephemeralExpiration: seconds, ephemeral: true });
+    audit('dm_ephemeral', { chat: jid, duration });
+    return ok({ chat: jid, disappearing: duration, seconds });
+  });
+
+server.tool('wa_call_policy', 'Change how incoming WhatsApp calls are handled at runtime: reject (auto-decline), ignore (just log), or accept (answer). Requires the calls layer enabled.',
+  { policy: z.enum(['reject', 'ignore', 'accept']).describe('New call policy') },
+  async ({ policy }) => {
+    const zapoCalls = require('./zapo-calls');
+    zapoCalls._state.policy = policy;
+    return ok(Object.assign(zapoCalls.status(), { changed: policy }));
+  });
+
+server.tool('wa_logout', 'Unlink this session from the WhatsApp account (the linked device is removed on the phone too). Requires confirm: true.',
+  { confirm: z.boolean().describe('Must be true to actually log out') },
+  async ({ confirm }) => {
+    if (!confirm) return fail('refused: pass confirm=true to unlink this session');
+    const s = wa.requireSock();
+    await s.logout();
+    audit('logout', {});
+    return ok({ logged_out: true, note: 'session unlinked — pair again with npm run pair or wa_qr' });
+  });
+
+server.tool('wa_webhook', 'Register or clear an HTTP webhook URL. Every incoming message is POSTed there as JSON (event, chat, from, text, media_type, id) — build your own bots on top. Requires confirm to set.',
+  { url: z.string().optional().describe('The webhook URL (https recommended). Omit to just view the current one'),
+    clear: z.boolean().optional().describe('Remove the webhook'),
+    confirm: z.boolean().optional().describe('Must be true when setting a URL') },
+  async ({ url, clear, confirm }) => {
+    const f = path.join(__dirname, 'webhook.json');
+    if (clear) { try { fs.unlinkSync(f); } catch (_) {} return ok({ webhook: 'cleared' }); }
+    if (!url) {
+      try { return ok(JSON.parse(fs.readFileSync(f, 'utf8'))); } catch (_) { return ok({ webhook: null }); }
+    }
+    if (!/^https?:\/\//.test(url)) return fail('url must start with http:// or https://');
+    if (!confirm) return fail('refused: pass confirm=true to set a webhook');
+    fs.writeFileSync(f, JSON.stringify({ url, set_at: new Date().toISOString() }, null, 2));
+    audit('webhook', { url });
+    return ok({ webhook: url, note: 'every incoming message will now be POSTed there as JSON' });
+  });
+
 // ───────────────────────── end VYLUX upgrades ─────────────────────────
 
 server.tool('wa_qr', 'Current login QR string (only while status is "qr"). Scan it from a terminal with `npm run pair` for a rendered QR.',

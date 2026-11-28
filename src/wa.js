@@ -119,6 +119,7 @@ async function connect() {
       for (const m of messages) {
         try { storeMessage(m); } catch (_) {}
         if (!m.key || m.key.fromMe) stats.received++;
+        try { fireWebhook(m); } catch (_) {}
       }
       const cfg = arRead();
       if (!cfg || !cfg.enabled) return;
@@ -217,6 +218,33 @@ async function connect() {
   });
 }
 
+// ── webhook (VYLUX): POST every incoming message to a user-supplied URL ──
+let _hookUrl = process.env.WA_WEBHOOK_URL || '';
+let _hookFailures = 0;
+function webhookUrl() {
+  try {
+    const f = path.join(__dirname, 'webhook.json');
+    if (fs.existsSync(f)) { const j = JSON.parse(fs.readFileSync(f, 'utf8')); return j.url || ''; }
+  } catch (_) {}
+  return _hookUrl;
+}
+function fireWebhook(m) {
+  const url = webhookUrl();
+  if (!url || !m.key) return;
+  const mm = m.message || {};
+  const payload = {
+    event: 'message',
+    chat: m.key.remoteJid, from: m.key.fromMe ? 'me' : (m.key.participant || m.key.remoteJid),
+    from_me: !!m.key.fromMe, id: m.key.id, timestamp: Date.now(),
+    text: mm.conversation || (mm.extendedTextMessage && mm.extendedTextMessage.text) || null,
+    media_type: Object.keys(mm).find(k => /Message$/.test(k) && k !== 'extendedTextMessage') || null,
+  };
+  fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload), signal: AbortSignal.timeout(8000) })
+    .then(r => { _hookFailures = r.ok ? 0 : _hookFailures + 1; })
+    .catch(() => { _hookFailures++; });
+}
+
 // ── message store (VYLUX): last 200 messages per chat, on disk ──
 const STORE_DIR = path.join(SESSION_DIR, 'store');
 function storeMessage(m) {
@@ -239,5 +267,5 @@ function getStoreMessages(jid, limit) {
       .slice(-(limit || 50)).map(f => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (_) { return null; } }).filter(Boolean);
   } catch (_) { return []; }
 }
-const getStats = () => ({ uptime_s: Math.round((Date.now() - stats.started) / 1000), sent: stats.sent, received: stats.received, autoreplies: stats.autoreplies, sent_today: PACING.sentToday, daily_cap: PACING.dailyCap, min_gap_ms: PACING.minGapMs });
+const getStats = () => ({ webhook_url: webhookUrl() || null, webhook_failures: _hookFailures, uptime_s: Math.round((Date.now() - stats.started) / 1000), sent: stats.sent, received: stats.received, autoreplies: stats.autoreplies, sent_today: PACING.sentToday, daily_cap: PACING.dailyCap, min_gap_ms: PACING.minGapMs });
 module.exports = { connect, getStatus, getSock, requireSock, getChats, getQr, SESSION_DIR, getStats, getStoreMessages };
