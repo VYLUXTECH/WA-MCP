@@ -1,7 +1,7 @@
 {
   "name": "vx-wa-mcp",
-  "version": "3.0.0",
-  "description": "WhatsApp for AI agents \u2014 MCP server with 84 tools and multi-number support: messaging, voice notes, status, E2EE polls, live location, rules engine, AI auto-reply, webhooks, real voice calls. Run `npx vx-wa-mcp` to start. By VYLUX TECH.",
+  "version": "4.0.0",
+  "description": "WhatsApp for AI agents \u2014 MCP server with 94 tools and multi-number support: messaging, voice notes, status, E2EE polls, live location, rules engine, AI auto-reply, webhooks, real voice calls. v4.0 adds CRM mode: contacts, tags, sales pipelines, durable automations. Run `npx vx-wa-mcp` to start. By VYLUX TECH.",
   "type": "commonjs",
   "main": "src/index.js",
   "bin": {

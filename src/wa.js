@@ -189,6 +189,30 @@ class WaSession {
       }
     });
 
+    // CRM durable-wait resume loop (v4.0): every 60s, resume automations whose wait expired
+    if (!this._crmResumeTimer) {
+      this._crmResumeTimer = setInterval(() => {
+        try {
+          const engine = require('./crm-engine');
+          const crm = require('./crm');
+          const p = crm.pendings();
+          const now = Date.now();
+          const due = p.filter(x => x.resume_at <= now);
+          if (!due.length) return;
+          crm.savePendings(p.filter(x => x.resume_at > now));
+          for (const item of due) {
+            const a = crm.automationList().find(x => x.id === item.automation_id);
+            if (!a || !a.active) continue;
+            const contact = crm.contactFind(item.contact);
+            if (!contact) continue;
+            const jid = item.contact + '@s.whatsapp.net';
+            const send = (t) => this.sock.sendMessage(jid, { text: t }).catch(() => {});
+            engine.runSteps({ ...a, steps: item.remaining || [] }, { contact, text: '', send, profile: item.profile }).catch(() => {});
+          }
+        } catch (_) {}
+      }, 60000);
+      this._crmResumeTimer.unref();
+    }
     sock.ev.on('chats.upsert', (list) => {
       for (const c of list || []) {
         if (c && c.id) this.chats.set(c.id, { id: c.id, name: c.name || '', unreadCount: c.unreadCount || 0, conversationTimestamp: c.conversationTimestamp || 0 });
@@ -218,6 +242,22 @@ class WaSession {
       if (!jid.endsWith('@s.whatsapp.net')) continue;
       if (m.key.remoteJid === 'status@broadcast') continue;
       const text0 = (m.message && (m.message.conversation || (m.message.extendedTextMessage && m.message.extendedTextMessage.text))) || '';
+      // ── CRM hooks (v4.0): auto-upsert contact + fire automations ──
+      try {
+        const crm = require('./crm');
+        const fromNum = jid.split('@')[0];
+        const existed = crm.contactFind(fromNum);
+        const contact = crm.contactUpsert({ phone: fromNum, name: (m.pushName || undefined) });
+        crm.contactTouch(fromNum, true);
+        const crmDispatch = require('./crm-engine');
+        crmDispatch.fire({
+          trigger: existed ? 'message_received' : 'first_inbound_message',
+          contact,
+          text: text0,
+          send: (t) => this.sock.sendMessage(jid, { text: t }).catch(() => {}),
+          profile: this.name,
+        });
+      } catch (_) {}
       if (m.key.fromMe && text0) {
         rulesCfg.handoff[jid] = Date.now();
         try { writeRules(rulesCfg); } catch (_) {}

@@ -51,7 +51,7 @@ const normJid = (t) => {
 };
 
 function buildServer() {
-const server = new McpServer({ name: 'vylux-wa-mcp', version: '3.0.0' });
+const server = new McpServer({ name: 'vylux-wa-mcp', version: '4.0.0' });
 // WA_ALLOWED_TOOLS — comma-separated allowlist (e.g. "wa_status,wa_send_text,wa_list_chats").
 // Unlisted tools are simply not exposed to the AI client. Empty/unset = all tools.
 const ALLOWED = (process.env.WA_ALLOWED_TOOLS || '').split(',').map(t => t.trim()).filter(Boolean);
@@ -1373,6 +1373,109 @@ server.tool('wa_send_reaction', 'React to a message with an emoji.',
     audit('reaction', { chat_jid, message_id, emoji });
     return ok({ reacted: true });
   });
+
+  // ── CRM MODE (v4.0) — contacts, tags, deals, automations (wacrm concepts, Baileys-native) ──
+  const crm = require('./crm');
+
+  server.tool('wa_contact_add', 'Add or update a CRM contact: phone, name, tags, custom fields (e.g. {"city":"Kampala"}), notes. Upsert — existing contacts get updated.',
+    { phone: z.string().describe('Phone number, international format'),
+      name: z.string().optional().describe('Contact name'),
+      tags: z.array(z.string()).optional().describe('Tags to apply (e.g. ["customer","vip"])'),
+      fields: z.record(z.string()).optional().describe('Custom fields as key/value'),
+      notes: z.string().optional().describe('Note to append') },
+    async ({ phone, name, tags, fields, notes }) => {
+      try {
+        const c = crm.contactUpsert({ phone, name, tags: tags || [], fields: fields || {}, notes: notes || '' });
+        audit('contact_add', { id: c.id, phone: c.phone });
+        return ok({ contact: c });
+      } catch (e) { return fail(e); }
+    });
+
+  server.tool('wa_contact_list', 'List CRM contacts, optionally filtered by tag or search query.',
+    { tag: z.string().optional().describe('Filter by tag'),
+      q: z.string().optional().describe('Search name/phone/fields') },
+    async ({ tag, q }) => {
+      const items = crm.contactList({ tag, q });
+      return ok({ count: items.length, contacts: items.slice(0, 100).map(c => ({ id: c.id, phone: c.phone, name: c.name, tags: c.tags, msg_count: c.msg_count, last_inbound: c.last_inbound ? new Date(c.last_inbound).toISOString() : null })) });
+    });
+
+  server.tool('wa_contact_tag', 'Add or remove a tag on a CRM contact.',
+    { phone: z.string(), tag: z.string(), remove: z.boolean().optional().describe('true = remove the tag (default: add)') },
+    async ({ phone, tag, remove }) => {
+      try {
+        const c = crm.contactTag(phone, tag, !!remove);
+        audit('contact_tag', { phone, tag, remove: !!remove });
+        return ok({ contact: { id: c.id, phone: c.phone, tags: c.tags } });
+      } catch (e) { return fail(e); }
+    });
+
+  server.tool('wa_deal_create', 'Create a sales-pipeline deal for a contact (stages: lead, qualified, proposal, negotiation, won, lost).',
+    { contact_phone: z.string(), title: z.string(), value: z.number().optional().describe('Deal value (number)'),
+      stage: z.enum(['lead', 'qualified', 'proposal', 'negotiation', 'won', 'lost']).optional().describe('Initial stage (default: lead)') },
+    async ({ contact_phone, title, value, stage }) => {
+      try {
+        const d = crm.dealCreate({ contact_phone, title, value, stage: stage || 'lead' });
+        audit('deal_create', { id: d.id, stage: d.stage });
+        return ok({ deal: d });
+      } catch (e) { return fail(e); }
+    });
+
+  server.tool('wa_deal_move', 'Move a deal to another pipeline stage.',
+    { id: z.string().describe('Deal ID (e.g. d1)'), stage: z.enum(['lead', 'qualified', 'proposal', 'negotiation', 'won', 'lost']) },
+    async ({ id, stage }) => {
+      try {
+        const d = crm.dealMove(id, stage);
+        audit('deal_move', { id, stage });
+        return ok({ deal: d });
+      } catch (e) { return fail(e); }
+    });
+
+  server.tool('wa_deal_list', 'List deals, optionally by stage. Shows pipeline value totals.',
+    { stage: z.enum(['lead', 'qualified', 'proposal', 'negotiation', 'won', 'lost']).optional() },
+    async ({ stage }) => {
+      const items = crm.dealList({ stage });
+      const total = items.reduce((s, x) => s + (x.value || 0), 0);
+      return ok({ count: items.length, pipeline_value: total, deals: items.map(x => ({ id: x.id, title: x.title, contact: x.contact, value: x.value, stage: x.stage, updated: new Date(x.updated).toISOString() })) });
+    });
+
+  server.tool('wa_automation_add', 'Create a CRM automation: trigger × steps. Triggers: message_received, first_inbound_message, keyword_match (needs trigger_config.keywords), contact_created, tag_added (needs trigger_config.tag). Steps (array, in order): send_message {text}, add_tag {tag}, wait {minutes}, condition {field,equals,then:[steps],else:[steps]}, create_deal {title,value}, webhook {url}.',
+    { name: z.string().optional(),
+      trigger: z.enum(['message_received', 'first_inbound_message', 'keyword_match', 'contact_created', 'tag_added']),
+      trigger_config: z.record(z.any()).optional().describe('e.g. {"keywords":["price","cost"]} for keyword_match'),
+      steps: z.array(z.record(z.any())).min(1).describe('Step objects: {"type":"send_message","text":"Hi!"} etc.') },
+    async ({ name, trigger, trigger_config, steps }) => {
+      try {
+        const a = crm.automationAdd({ name, trigger, trigger_config: trigger_config || {}, steps });
+        audit('automation_add', { id: a.id, trigger });
+        return ok({ automation: a, note: 'Fires automatically on matching events. Test with wa_automation_test.' });
+      } catch (e) { return fail(e); }
+    });
+
+  server.tool('wa_automation_list', 'List CRM automations with run stats.',
+    {}, async () => {
+      const items = crm.automationList();
+      return ok({ count: items.length, automations: items.map(a => ({ id: a.id, name: a.name, trigger: a.trigger, active: a.active, steps: a.steps.length, runs: a.runs, failures: a.failures })) });
+    });
+
+  server.tool('wa_automation_toggle', 'Activate or pause a CRM automation.',
+    { id: z.string(), active: z.boolean() },
+    async ({ id, active }) => {
+      try {
+        const a = crm.automationToggle(id, active);
+        audit('automation_toggle', { id, active });
+        return ok({ automation: { id: a.id, name: a.name, active: a.active } });
+      } catch (e) { return fail(e); }
+    });
+
+  server.tool('wa_automation_delete', 'Delete a CRM automation permanently.',
+    { id: z.string() },
+    async ({ id }) => {
+      try {
+        const gone = crm.automationDelete(id);
+        audit('automation_delete', { id });
+        return ok({ deleted: gone });
+      } catch (e) { return fail(e); }
+    });
 
 return server;
 }
