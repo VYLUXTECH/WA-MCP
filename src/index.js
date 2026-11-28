@@ -51,7 +51,7 @@ const normJid = (t) => {
 };
 
 function buildServer() {
-const server = new McpServer({ name: 'vylux-wa-mcp', version: '2.2.0' });
+const server = new McpServer({ name: 'vylux-wa-mcp', version: '2.3.0' });
 // WA_ALLOWED_TOOLS — comma-separated allowlist (e.g. "wa_status,wa_send_text,wa_list_chats").
 // Unlisted tools are simply not exposed to the AI client. Empty/unset = all tools.
 const ALLOWED = (process.env.WA_ALLOWED_TOOLS || '').split(',').map(t => t.trim()).filter(Boolean);
@@ -449,6 +449,138 @@ server.tool('wa_handoff', 'Pause or resume ALL automation (rules, AI/static auto
     fs.writeFileSync(path.join(__dirname, 'rules.json'), JSON.stringify(c, null, 2));
     audit('handoff', { chat, action, minutes });
     return ok({ action, chat: chat || null, handoff_minutes: c.handoff_minutes, paused_chats: Object.keys(c.handoff).length });
+  });
+
+// ───────────────────── v2.3: status posting, poll votes, live location ─────────────────────
+
+server.tool('wa_post_status', 'Post a WhatsApp Status (story) — text, an image or a video. Visible to your status contacts for 24h.',
+  { text: z.string().optional().describe('Text status (omit if file/url given)'),
+    file: z.string().optional().describe('Absolute path to an image or video'),
+    url: z.string().optional().describe('Media URL to fetch and post (alternative to file)'),
+    caption: z.string().optional().describe('Caption for image/video statuses'),
+    font: z.number().int().optional().describe('Text font style index (0-7) for text statuses'),
+    color: z.number().int().optional().describe('Text background color (ABGR int) for text statuses') },
+  async ({ text, file, url, caption, font, color }) => {
+    const s = wa.requireSock();
+    if (!text && !file && !url) return fail('need text, file or url');
+    let msg;
+    if (text) {
+      msg = { text, font: font || 0, backgroundColor: color || 0 };
+    } else {
+      if (!file && !url) return fail('need file or url for media status');
+      const buf = file ? fs.readFileSync(file) : await wa.fetchBufferFromUrl(url);
+      const isVideo = /\.mp4$|\.mov$|\.3gp$/i.test(file || url || '');
+      msg = isVideo ? { video: buf, caption: caption || undefined } : { image: buf, caption: caption || undefined };
+    }
+    const r = await s.sendMessage('status@broadcast', msg);
+    audit('post_status', { type: text ? 'text' : (msg.video ? 'video' : 'image') });
+    return ok({ posted: true, message_id: r && r.key && r.key.id });
+  });
+
+server.tool('wa_poll_list', 'Find recent poll messages in the store (across all chats) so you can vote with wa_poll_vote.',
+  { limit: z.number().int().min(1).max(30).optional().describe('Max results (default 10)') },
+  async ({ limit }) => {
+    const dir = path.join(process.env.WA_SESSION_DIR || path.join(__dirname, '..', 'session'), 'store');
+    if (!fs.existsSync(dir)) return ok({ polls: [], note: 'store empty' });
+    const out = [];
+    for (const chat of fs.readdirSync(dir)) {
+      for (const f of fs.readdirSync(path.join(dir, chat)).sort().reverse()) {
+        try {
+          const m = JSON.parse(fs.readFileSync(path.join(dir, chat, f), 'utf8'));
+          const mm = m.message || {};
+          const poll = mm.pollCreationMessage || mm.pollCreationMessageV2 || mm.pollCreationMessageV3;
+          if (poll) out.push({
+            chat: chat.replace(/_/g, '@').replace(/@s@whatsapp@net/, '@s.whatsapp.net').replace(/@g@us/, '@g.us'),
+            message_id: m.key.id, question: poll.pollName || poll.name || '',
+            options: (poll.options || []).map(o => o.optionName || o.name).filter(Boolean),
+            selectable: poll.selectableCount ?? 1,
+            secret_present: !!(mm.messageContextInfo && mm.messageContextInfo.messageSecret),
+          });
+          if (out.length >= (limit || 10)) break;
+        } catch (_) {}
+      }
+      if (out.length >= (limit || 10)) break;
+    }
+    return ok({ polls: out });
+  });
+
+server.tool('wa_poll_vote', 'Cast an E2EE vote on a poll (multi-select respected). Finds the poll in the store, validates options, encrypts the vote exactly the way WhatsApp expects.',
+  { chat: z.string().describe('Chat the poll is in'),
+    message_id: z.string().describe('Poll message id (from wa_poll_list or wa_read_messages)'),
+    options: z.array(z.string()).min(1).describe('Option name(s) to select — must match the poll options exactly') },
+  async ({ chat, message_id, options }) => {
+    const jid = normJid(chat);
+    const msg = findMessage(jid, message_id);
+    if (!msg) return fail('poll message not found in the store');
+    const s = wa.requireSock();
+    const mm = msg.message || {};
+    const poll = mm.pollCreationMessage || mm.pollCreationMessageV2 || mm.pollCreationMessageV3;
+    if (!poll) return fail('that message is not a poll');
+    const secret = mm.messageContextInfo && mm.messageContextInfo.messageSecret;
+    if (!secret) return fail('poll secret missing — cannot vote E2EE (poll too old or not stored fully)');
+    const valid = (poll.options || []).map(o => o.optionName || o.name);
+    for (const opt of options) if (!valid.includes(opt)) return fail('unknown option: ' + opt + ' (valid: ' + valid.join(', ') + ')');
+    if (options.length > (poll.selectableCount ?? 1)) return fail('this poll allows at most ' + (poll.selectableCount ?? 1) + ' selection(s)');
+
+    const { proto, jidNormalizedUser } = require('@whiskeysockets/baileys');
+    const crypto = require('crypto');
+    const key = msg.key;
+    const me = jidNormalizedUser(s.user.id);
+    const pollCreatorJid = key.fromMe ? me : jidNormalizedUser(key.participant || key.remoteJid);
+    const pollMsgId = key.id;
+    const voterJid = me;
+    const sign = Buffer.concat([
+      Buffer.from(pollMsgId), Buffer.from(pollCreatorJid), Buffer.from(voterJid),
+      Buffer.from('Poll Vote'), new Uint8Array([1]),
+    ]);
+    const secretBuf = typeof secret === 'string' ? Buffer.from(secret, 'base64') : Buffer.from(secret);
+    const key0 = crypto.createHmac('sha256', new Uint8Array(32)).update(secretBuf).digest();
+    const encKey = crypto.createHmac('sha256', key0).update(sign).digest();
+    const aad = Buffer.from(pollMsgId + '\u0000' + voterJid);
+    const voteBytes = proto.Message.PollVoteMessage.encode({
+      selectedOptions: options.map(o => crypto.createHash('sha256').update(o).digest()),
+    }).finish();
+    const encIv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', encKey, encIv);
+    cipher.setAAD(aad);
+    const encPayload = Buffer.concat([cipher.update(voteBytes), cipher.final(), cipher.getAuthTag()]);
+    await s.relayMessage(jid, {
+      pollUpdateMessage: {
+        pollCreationMessageKey: { remoteJid: key.remoteJid || jid, id: pollMsgId, fromMe: !!key.fromMe, participant: key.participant || undefined },
+        vote: { encPayload, encIv },
+        senderTimestampMs: Date.now(),
+      },
+    }, {});
+    audit('poll_vote', { chat: jid, poll: pollMsgId, options });
+    return ok({ voted: true, chat: jid, poll_message_id: pollMsgId, options });
+  });
+
+server.tool('wa_live_location', 'Share live (moving) location in a chat: start a live session, push coordinate updates, or stop it. Updates should be sent every ~30s while active.',
+  { chat: z.string().describe('Phone number or group JID'),
+    action: z.enum(['start', 'update', 'stop']).describe('start = begin sharing, update = push new coordinates (needs message_id), stop = end sharing (needs message_id)'),
+    latitude: z.number().optional().describe('Latitude (start/update)'),
+    longitude: z.number().optional().describe('Longitude (start/update)'),
+    message_id: z.string().optional().describe('The id returned by start — required for update/stop'),
+    caption: z.string().optional().describe('Optional caption on the initial pin') },
+  async ({ chat, action, latitude, longitude, message_id, caption }) => {
+    const s = wa.requireSock();
+    const jid = normJid(chat);
+    if (action === 'start') {
+      if (latitude === undefined || longitude === undefined) return fail('latitude and longitude required to start');
+      const r = await s.sendMessage(jid, { location: { degreesLatitude: latitude, degreesLongitude: longitude, isLive: true, caption: caption || undefined } });
+      return ok({ started: true, chat: jid, message_id: r && r.key && r.key.id, note: 'push updates every ~30s with wa_live_location action=update' });
+    }
+    if (!message_id) return fail('message_id (from start) is required for update/stop');
+    if (action === 'update') {
+      if (latitude === undefined || longitude === undefined) return fail('latitude and longitude required to update');
+      const key = { remoteJid: jid, id: message_id, fromMe: true };
+      const r = await s.sendMessage(jid, { location: { degreesLatitude: latitude, degreesLongitude: longitude, isLive: true }, liveLocationKey: key });
+      return ok({ updated: true, chat: jid });
+    }
+    // stop: delete the original live location message
+    await s.sendMessage(jid, { delete: { remoteJid: jid, id: message_id, fromMe: true } });
+    audit('live_location_stop', { chat: jid });
+    return ok({ stopped: true, chat: jid });
   });
 
 // ───────────────────────── end VYLUX upgrades ─────────────────────────
