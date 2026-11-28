@@ -1,6 +1,10 @@
-# VYLUX WA-MCP
+<p align="center">
+  <img src="docs/hero.jpg" alt="VYLUX WA-MCP — WhatsApp for AI agents" width="100%" />
+</p>
 
-**Give your AI agent real, safe access to a WhatsApp account.**
+<h1 align="center">VYLUX WA-MCP</h1>
+
+<p align="center"><b>Give your AI agent real, safe access to a WhatsApp account.</b></p>
 
 An [MCP](https://modelcontextprotocol.io) server that connects through a normal
 linked-device session (the same mechanism as WhatsApp Web), powered by
