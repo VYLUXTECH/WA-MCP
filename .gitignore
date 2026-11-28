@@ -5,6 +5,7 @@ downloads/
 audit.log
 *.log
 .env
+!.env.example
 data/
 zapo-data/
 src/autoreply.json

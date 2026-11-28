@@ -84,14 +84,6 @@ async function connect() {
   sock.ev.on('creds.update', saveCreds);
 
   // ── VYLUX upgrades: anti-ban pacing, counters, stats ──
-  const PACING = {
-    minGapMs: parseInt(process.env.WA_SEND_MIN_GAP_MS || '1200', 10),
-    dailyCap: parseInt(process.env.WA_DAILY_SEND_CAP || '1000', 10), // 0 = unlimited
-    day: new Date().toISOString().slice(0, 10),
-    sentToday: 0,
-    lastSend: 0,
-  };
-  const stats = { started: Date.now(), sent: 0, received: 0, autoreplies: 0 };
   const _origSend = sock.sendMessage.bind(sock);
   sock.sendMessage = async (jid, content, opts) => {
     const now = Date.now();
@@ -244,6 +236,16 @@ function fireWebhook(m) {
     .then(r => { _hookFailures = r.ok ? 0 : _hookFailures + 1; })
     .catch(() => { _hookFailures++; });
 }
+
+// ── VYLUX upgrades: anti-ban pacing, counters, stats (module scope) ──
+const PACING = {
+  minGapMs: parseInt(process.env.WA_SEND_MIN_GAP_MS || '1200', 10),
+  dailyCap: parseInt(process.env.WA_DAILY_SEND_CAP || '1000', 10), // 0 = unlimited
+  day: new Date().toISOString().slice(0, 10),
+  sentToday: 0,
+  lastSend: 0,
+};
+const stats = { started: Date.now(), sent: 0, received: 0, autoreplies: 0 };
 
 // ── message store (VYLUX): last 200 messages per chat, on disk ──
 const STORE_DIR = path.join(SESSION_DIR, 'store');
