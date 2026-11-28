@@ -114,12 +114,58 @@ async function connect() {
         try { fireWebhook(m); } catch (_) {}
       }
       const cfg = arRead();
-      if (!cfg || !cfg.enabled) return;
+      const rulesCfg = readRules();
+      const owner = (process.env.WA_OWNER_NUMBER || '').replace(/\D/g, '');
       for (const m of messages) {
         if (!m.key || m.key.fromMe) continue;
         const jid = m.key.remoteJid || '';
         if (!jid.endsWith('@s.whatsapp.net')) continue;          // DMs only — never auto-reply in groups/status
         if (m.key.remoteJid === 'status@broadcast') continue;
+        const text0 = (m.message && (m.message.conversation || (m.message.extendedTextMessage && m.message.extendedTextMessage.text))) || '';
+        // human handoff: owner (or anyone marked) replied manually → pause automation for this chat
+        if (m.key.fromMe && text0) {
+          rulesCfg.handoff[jid] = Date.now();
+          try { fs.writeFileSync(RULES_FILE, JSON.stringify(rulesCfg, null, 2)); } catch (_) {}
+          continue;
+        }
+        const handoffUntil = (rulesCfg.handoff[jid] || 0) + (rulesCfg.handoff_minutes || 120) * 60000;
+        if (Date.now() < handoffUntil) { log('[handoff] paused for', jid); continue; }
+        // rules engine: keyword match → reply / forward-to-owner, before AI/static
+        let ruleReply = null;
+        for (const rule of (rulesCfg.rules || [])) {
+          try {
+            const hay = text0.toLowerCase();
+            const hit = rule.match_all ? rule.keywords.every(k => hay.includes(k.toLowerCase())) : rule.keywords.some(k => hay.includes(k.toLowerCase()));
+            if (!hit) continue;
+            if (rule.reply) ruleReply = rule.reply;
+            if (rule.notify_owner && owner) {
+              const fromNum = (m.key.participant || jid).split('@')[0];
+              _origSend(owner + '@s.whatsapp.net', { text: '[WA-MCP rule "' + (rule.name || 'untitled') + '"] ' + fromNum + ' said: ' + text0.slice(0, 200) }).catch(() => {});
+            }
+            break;
+          } catch (_) {}
+        }
+        // VIP + first-time-contact owner notify
+        if (owner && text0) {
+          const fromNum = (m.key.participant || jid).split('@')[0];
+          const isVip = (rulesCfg.vips || []).some(v => String(v).replace(/\D/g, '') === fromNum);
+          const isFirst = !arState[jid];
+          if (isVip || isFirst) {
+            _origSend(owner + '@s.whatsapp.net', { text: (isVip ? '[VIP message] ' : '[New contact] ') + fromNum + ': ' + text0.slice(0, 200) }).catch(() => {});
+          }
+        }
+        if (ruleReply) {
+          try {
+            await sock.sendPresenceUpdate('composing', jid);
+            await new Promise(r => setTimeout(r, 600));
+            await sock.sendMessage(jid, { text: ruleReply });
+            await sock.sendPresenceUpdate('paused', jid).catch(() => {});
+            stats.autoreplies++;
+            log('[rule] ->', jid);
+          } catch (e) { log('[rule] send failed:', e.message); }
+          continue;
+        }
+        if (!cfg || !cfg.enabled) continue;
         const text = (m.message && (m.message.conversation
           || m.message.extendedTextMessage && m.message.extendedTextMessage.text)) || '';
         if (!text) continue;
@@ -237,6 +283,21 @@ function fireWebhook(m) {
     .catch(() => { _hookFailures++; });
 }
 
+// ── VYLUX v2.2: rules engine, owner notify, human handoff ──
+const RULES_FILE = path.join(__dirname, 'rules.json');
+function readRules() {
+  try { return JSON.parse(fs.readFileSync(RULES_FILE, 'utf8')); } catch (_) { return { rules: [], vips: [], handoff_minutes: 120, handoff: {} }; }
+}
+function writeRules(cfg) { fs.writeFileSync(RULES_FILE, JSON.stringify(cfg, null, 2)); }
+
+async function fetchBufferFromUrl(url) {
+  const r = await fetch(url, { signal: AbortSignal.timeout(60000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+  if (!r.ok) throw new Error('fetch failed: HTTP ' + r.status);
+  const b = Buffer.from(await r.arrayBuffer());
+  if (b.length > 60 * 1024 * 1024) throw new Error('file too large (>60MB)');
+  return b;
+}
+
 // ── VYLUX upgrades: anti-ban pacing, counters, stats (module scope) ──
 const PACING = {
   minGapMs: parseInt(process.env.WA_SEND_MIN_GAP_MS || '1200', 10),
@@ -270,4 +331,4 @@ function getStoreMessages(jid, limit) {
   } catch (_) { return []; }
 }
 const getStats = () => ({ webhook_url: webhookUrl() || null, webhook_failures: _hookFailures, uptime_s: Math.round((Date.now() - stats.started) / 1000), sent: stats.sent, received: stats.received, autoreplies: stats.autoreplies, sent_today: PACING.sentToday, daily_cap: PACING.dailyCap, min_gap_ms: PACING.minGapMs });
-module.exports = { connect, getStatus, getSock, requireSock, getChats, getQr, SESSION_DIR, getStats, getStoreMessages };
+module.exports = { connect, getStatus, getSock, requireSock, getChats, getQr, SESSION_DIR, getStats, getStoreMessages, fetchBufferFromUrl };

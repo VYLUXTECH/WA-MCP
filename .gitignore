@@ -9,3 +9,5 @@ audit.log
 data/
 zapo-data/
 src/autoreply.json
+src/rules.json
+src/webhook.json

@@ -51,7 +51,7 @@ const normJid = (t) => {
 };
 
 function buildServer() {
-const server = new McpServer({ name: 'vylux-wa-mcp', version: '2.1.0' });
+const server = new McpServer({ name: 'vylux-wa-mcp', version: '2.2.0' });
 // WA_ALLOWED_TOOLS — comma-separated allowlist (e.g. "wa_status,wa_send_text,wa_list_chats").
 // Unlisted tools are simply not exposed to the AI client. Empty/unset = all tools.
 const ALLOWED = (process.env.WA_ALLOWED_TOOLS || '').split(',').map(t => t.trim()).filter(Boolean);
@@ -134,10 +134,12 @@ server.tool('wa_typing', 'Show a typing indicator ("composing…") or recording 
 
 server.tool('wa_send_sticker', 'Send a local image file as a WhatsApp sticker (auto-converts to webp 512x512). Works on any chat.',
   { to: z.string().describe('Phone number, group JID or channel JID'),
-    file: z.string().describe('Absolute path to a PNG/JPG/WebP image') },
+    file: z.string().optional().describe('Absolute path to a PNG/JPG/WebP image'),
+    url: z.string().optional().describe('Image URL to fetch and convert (alternative to file)') },
   async ({ to, file }) => {
     const s = wa.requireSock();
-    const buf = fs.readFileSync(file);
+    if (!file && !url) return fail('need file or url');
+    const buf = file ? fs.readFileSync(file) : await wa.fetchBufferFromUrl(url);
     const jid = normJid(to);
     const r = await s.sendMessage(jid, { sticker: buf });
     audit('send_sticker', { to: jid, file });
@@ -236,13 +238,15 @@ server.tool('wa_call_action', 'Accept, reject or end a WhatsApp call by id (or "
 
 server.tool('wa_send_audio', 'Send an audio file as a voice note (push-to-talk, with waveform) or as a regular audio message.',
   { to: z.string().describe('Phone number, group JID or channel JID'),
-    file: z.string().describe('Absolute path to an audio file (opus/ogg recommended for voice notes, mp3/m4a for audio)'),
+    file: z.string().optional().describe('Absolute path to an audio file (opus/ogg recommended for voice notes, mp3/m4a for audio)'),
+    url: z.string().optional().describe('Audio URL to fetch and send (alternative to file)'),
     ptt: z.boolean().optional().describe('true = send as a voice note (push-to-talk), default true'),
     duration: z.number().int().optional().describe('Duration in seconds (shown in the bubble)') },
   async ({ to, file, ptt, duration }) => {
     const s = wa.requireSock();
     const jid = normJid(to);
-    const buf = fs.readFileSync(file);
+    if (!file && !url) return fail('need file or url');
+    const buf = file ? fs.readFileSync(file) : await wa.fetchBufferFromUrl(url);
     const payload = { audio: buf, ptt: ptt !== false, mimetype: 'audio/ogg; codecs=opus' };
     if (duration) payload.duration = duration;
     const r = await s.sendMessage(jid, payload);
@@ -252,13 +256,15 @@ server.tool('wa_send_audio', 'Send an audio file as a voice note (push-to-talk, 
 
 server.tool('wa_send_video', 'Send a video file with an optional caption (can send as a round video note).',
   { to: z.string().describe('Phone number, group JID or channel JID'),
-    file: z.string().describe('Absolute path to an mp4 video'),
+    file: z.string().optional().describe('Absolute path to an mp4 video'),
+    url: z.string().optional().describe('Video URL to fetch and send (alternative to file)'),
     caption: z.string().optional().describe('Caption text'),
     video_note: z.boolean().optional().describe('true = send as a round video note (like a voice note but video)') },
   async ({ to, file, caption, video_note }) => {
     const s = wa.requireSock();
     const jid = normJid(to);
-    const buf = fs.readFileSync(file);
+    if (!file && !url) return fail('need file or url');
+    const buf = file ? fs.readFileSync(file) : await wa.fetchBufferFromUrl(url);
     const payload = { video: buf, caption: caption || undefined, mimetype: 'video/mp4' };
     if (video_note) { payload.ptt = false; payload.round = true; }
     const r = await s.sendMessage(jid, payload);
@@ -373,6 +379,78 @@ server.tool('wa_webhook', 'Register or clear an HTTP webhook URL. Every incoming
     return ok({ webhook: url, note: 'every incoming message will now be POSTed there as JSON' });
   });
 
+// ───────────────────── v2.2: rules engine, owner notify, handoff ─────────────────────
+
+server.tool('wa_rule_add', 'Add an auto-reply rule: when an incoming DM matches keywords, reply with fixed text (checked before the AI/static reply) and optionally alert the owner. match_all=false = ANY keyword hits.',
+  { name: z.string().optional().describe('Short rule name (shown in owner alerts)'),
+    keywords: z.array(z.string()).min(1).describe('Keywords to match (lowercase, substring match)'),
+    reply: z.string().optional().describe('Text to reply with'),
+    match_all: z.boolean().optional().describe('true = ALL keywords must hit; false (default) = any'),
+    notify_owner: z.boolean().optional().describe('Also send this message to WA_OWNER_NUMBER') },
+  async ({ name, keywords, reply, match_all, notify_owner }) => {
+    if (!reply && !notify_owner) return fail('rule needs a reply or notify_owner=true (or both)');
+    let c; try { c = JSON.parse(fs.readFileSync(path.join(__dirname, 'rules.json'), 'utf8')); } catch (_) { c = { rules: [], vips: [], handoff_minutes: 120, handoff: {} }; }
+    c.rules = c.rules || [];
+    const rule = { id: 'r' + Date.now().toString(36), name: name || 'untitled', keywords, reply: reply || null, match_all: !!match_all, notify_owner: !!notify_owner };
+    c.rules.push(rule);
+    fs.writeFileSync(path.join(__dirname, 'rules.json'), JSON.stringify(c, null, 2));
+    audit('rule_add', rule);
+    return ok({ added: rule, total: c.rules.length });
+  });
+
+server.tool('wa_rule_list', 'List all auto-reply rules, VIP numbers and handoff settings.',
+  {}, async () => {
+    let c; try { c = JSON.parse(fs.readFileSync(path.join(__dirname, 'rules.json'), 'utf8')); } catch (_) { c = { rules: [], vips: [], handoff_minutes: 120, handoff: {} }; }
+    return ok({ rules: c.rules || [], vips: c.vips || [], handoff_minutes: c.handoff_minutes || 120, paused_chats: Object.keys(c.handoff || {}).length });
+  });
+
+server.tool('wa_rule_delete', 'Delete an auto-reply rule by id (see wa_rule_list).',
+  { rule_id: z.string().describe('Rule id from wa_rule_list') },
+  async ({ rule_id }) => {
+    let c; try { c = JSON.parse(fs.readFileSync(path.join(__dirname, 'rules.json'), 'utf8')); } catch (_) { return fail('no rules file'); }
+    const before = (c.rules || []).length;
+    c.rules = (c.rules || []).filter(r => r.id !== rule_id);
+    if (c.rules.length === before) return fail('rule not found: ' + rule_id);
+    fs.writeFileSync(path.join(__dirname, 'rules.json'), JSON.stringify(c, null, 2));
+    audit('rule_delete', { rule_id });
+    return ok({ deleted: rule_id, remaining: c.rules.length });
+  });
+
+server.tool('wa_vip_add', 'Mark a number as VIP — their messages always trigger an owner notification (WA_OWNER_NUMBER).',
+  { number: z.string().describe('Phone number, international format without +'),
+    remove: z.boolean().optional().describe('true = remove from VIP list instead') },
+  async ({ number, remove }) => {
+    let c; try { c = JSON.parse(fs.readFileSync(path.join(__dirname, 'rules.json'), 'utf8')); } catch (_) { c = { rules: [], vips: [], handoff_minutes: 120, handoff: {} }; }
+    c.vips = c.vips || [];
+    const num = String(number).replace(/\D/g, '');
+    if (remove) {
+      c.vips = c.vips.filter(v => String(v).replace(/\D/g, '') !== num);
+    } else if (!c.vips.includes(num)) c.vips.push(num);
+    fs.writeFileSync(path.join(__dirname, 'rules.json'), JSON.stringify(c, null, 2));
+    audit('vip', { number: num, remove: !!remove });
+    return ok({ vips: c.vips, removed: !!remove });
+  });
+
+server.tool('wa_handoff', 'Pause or resume ALL automation (rules, AI/static auto-reply) for one chat — or set how long a manual owner reply pauses a chat. Use when a human takes over the conversation.',
+  { chat: z.string().optional().describe('Chat to pause/resume (omit with action=set_minutes)'),
+    action: z.enum(['pause', 'resume', 'set_minutes']).describe('pause = stop automation for this chat, resume = re-enable, set_minutes = change the auto-pause duration after a manual owner reply'),
+    minutes: z.number().optional().describe('For set_minutes: pause duration (default 120)') },
+  async ({ chat, action, minutes }) => {
+    let c; try { c = JSON.parse(fs.readFileSync(path.join(__dirname, 'rules.json'), 'utf8')); } catch (_) { c = { rules: [], vips: [], handoff_minutes: 120, handoff: {} }; }
+    c.handoff = c.handoff || {};
+    if (action === 'set_minutes') {
+      c.handoff_minutes = minutes || 120;
+    } else {
+      if (!chat) return fail('chat is required for pause/resume');
+      const jid = normJid(chat);
+      if (action === 'pause') c.handoff[jid] = Date.now() + 365 * 24 * 3600 * 1000; // far future
+      else delete c.handoff[jid];
+    }
+    fs.writeFileSync(path.join(__dirname, 'rules.json'), JSON.stringify(c, null, 2));
+    audit('handoff', { chat, action, minutes });
+    return ok({ action, chat: chat || null, handoff_minutes: c.handoff_minutes, paused_chats: Object.keys(c.handoff).length });
+  });
+
 // ───────────────────────── end VYLUX upgrades ─────────────────────────
 
 server.tool('wa_qr', 'Current login QR string (only while status is "qr"). Scan it from a terminal with `npm run pair` for a rendered QR.',
@@ -410,13 +488,14 @@ server.tool('wa_send_text', 'Send a text message to a user number, group JID, or
 
 server.tool('wa_send_document', 'Send a document (local file) to a user number or group JID. Optional file_length (bytes) overrides the size WhatsApp displays for the document — the file itself is sent unchanged (used by the -fakedoc prank).',
   { to: z.string().describe('Phone number (e.g. 923001234567), or full JID ...@g.us'),
-    file_path: z.string().describe('Absolute path of the local file to send'),
+    file_path: z.string().optional().describe('Absolute path of the local file to send'),
+    url: z.string().optional().describe('File URL to fetch and send (alternative to file_path)'),
     file_name: z.string().optional().describe('Name shown for the document (default: the file base name)'),
     file_length: z.number().optional().describe('Displayed size in bytes (display only; does not change the file)') },
   async ({ to, file_path, file_name, file_length }) => {
     const jid = normJid(to);
     checkTarget(jid);
-    const buf = fs.readFileSync(file_path);
+    const buf = file_path ? fs.readFileSync(file_path) : await wa.fetchBufferFromUrl(url);
     // _skipForwardContext: documents go out clean — no fake-forward
     // ("Forwarded") header.
     // mimetype MUST be set from the extension: without it Baileys defaults
@@ -434,14 +513,15 @@ server.tool('wa_send_document', 'Send a document (local file) to a user number o
     return ok({ sent: true, to: jid, message_id: r && r.key && r.key.id, real_bytes: buf.length, displayed_bytes: file_length || buf.length, note });
   });
 
-server.tool('wa_send_image', 'Send an image (local file) as a photo with an optional caption to a user number or group JID.',
+server.tool('wa_send_image', 'Send an image as a photo with an optional caption — from a local file OR a URL (e.g. an AI-generated image on a CDN).',
   { to: z.string().describe('Phone number (e.g. 923001234567), or full JID ...@g.us'),
-    file_path: z.string().describe('Absolute path of the local image file to send'),
+    file_path: z.string().optional().describe('Absolute path of the local image file to send'),
+    url: z.string().optional().describe('Image URL to fetch and send (alternative to file_path)'),
     caption: z.string().optional().describe('Caption shown under the photo') },
-  async ({ to, file_path, caption }) => {
+  async ({ to, file_path, url, caption }) => {
     const jid = normJid(to);
     checkTarget(jid);
-    const buf = fs.readFileSync(file_path);
+    const buf = file_path ? fs.readFileSync(file_path) : await wa.fetchBufferFromUrl(url);
     const payload = { image: buf, _skipForwardContext: true };
     if (caption) payload.caption = caption;
     const r = await wa.requireSock().sendMessage(jid, payload);
