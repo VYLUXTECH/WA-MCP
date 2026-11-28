@@ -51,7 +51,7 @@ const normJid = (t) => {
 };
 
 function buildServer() {
-const server = new McpServer({ name: 'vylux-wa-mcp', version: '2.0.0' });
+const server = new McpServer({ name: 'vylux-wa-mcp', version: '2.1.0' });
 // WA_ALLOWED_TOOLS — comma-separated allowlist (e.g. "wa_status,wa_send_text,wa_list_chats").
 // Unlisted tools are simply not exposed to the AI client. Empty/unset = all tools.
 const ALLOWED = (process.env.WA_ALLOWED_TOOLS || '').split(',').map(t => t.trim()).filter(Boolean);

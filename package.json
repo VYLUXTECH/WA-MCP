@@ -1,7 +1,7 @@
 {
   "name": "vylux-wa-mcp",
-  "version": "2.0.0",
-  "description": "MCP server that gives AI agents full, safe access to a WhatsApp account via Baileys — 52 tools: messaging, groups, channels, AI auto-reply, anti-ban pacing, profile & privacy control. By VYLUX TECH.",
+  "version": "2.1.0",
+  "description": "MCP server that gives AI agents full, safe access to a WhatsApp account via Baileys \u2014 52 tools: messaging, groups, channels, AI auto-reply, anti-ban pacing, profile & privacy control. By VYLUX TECH.",
   "type": "commonjs",
   "main": "src/index.js",
   "bin": {
