@@ -5,7 +5,8 @@
   "type": "commonjs",
   "main": "src/index.js",
   "bin": {
-    "vx-wa-mcp": "src/index.js"
+    "vx-wa-mcp": "src/index.js",
+    "vx-wa-mcp-pair": "src/pair.js"
   },
   "scripts": {
     "start": "node src/index.js",

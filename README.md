@@ -99,6 +99,14 @@ teach any agent to drive WhatsApp properly, including the guardrails.
 claude plugin add VYLUXTECH/WA-MCP     # or copy plugins/vylux-wa into ~/.claude/plugins
 ```
 
+## Install from npm
+
+```bash
+npx vx-wa-mcp          # run the server directly
+# or
+npm i -g vx-wa-mcp     # install globally → `vx-wa-mcp` + `vx-wa-mcp-pair` commands
+```
+
 ## Quick start
 
 ```bash
