@@ -1,0 +1,20 @@
+services:
+  wa-mcp:
+    build: .
+    container_name: vylux-wa-mcp
+    restart: unless-stopped
+    ports:
+      - "3930:3930"
+    environment:
+      WA_HTTP_PORT: 3930
+      WA_HTTP_HOST: 0.0.0.0
+      WA_PHONE_NUMBER: "256700000000"   # ← your number
+      WA_PAIR_CODE: VYLUXMCP
+      # WA_AI_URL: https://your-openai-compatible-endpoint/v1
+      # WA_AI_KEY: sk-...
+      # WA_AI_MODEL: deepseek-v4.1-flash-abliterated
+      # WA_ALLOWED_TOOLS: wa_status,wa_send_text,wa_list_chats,wa_read_messages
+      # WA_ENABLE_CALLS: "true"      # real voice calls via zapo-js (second linked device)
+      # WA_CALL_POLICY: reject       # reject | ignore | accept
+    volumes:
+      - ./data:/data     # WhatsApp session lives here — BACK THIS UP

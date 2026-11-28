@@ -1,0 +1,148 @@
+# VYLUX WA-MCP
+
+**Give your AI agent real, safe access to a WhatsApp account.**
+
+An [MCP](https://modelcontextprotocol.io) server that connects through a normal
+linked-device session (the same mechanism as WhatsApp Web), powered by
+[Baileys](https://github.com/WhiskeySockets/Baileys) — the complete WhatsApp
+Web protocol library. Pair once with a QR code or a pairing code; the session
+is stored locally and reused. **Your session never leaves your machine.**
+
+> Built by **VYLUX TECH** ([vyluxtech.com](https://vyluxtech.com)) — *Engineering Digital Realities*.
+> Based on the original [whatsapp-baileys-mcp](https://github.com/Jalalkhan96/whatsapp-baileys-mcp) by Jalal Khan (MIT). Thank you for the foundation. 🇺🇬
+
+---
+
+## What's upgraded in v2.0
+
+| Upgrade | What it does |
+|---|---|
+| **AI auto-reply** | Point it at any OpenAI-compatible endpoint (`WA_AI_URL`) and incoming DMs get intelligent replies — with a human "typing…" indicator first. Falls back to static text |
+| **Anti-ban send pacing** | Every send is automatically paced (`WA_SEND_MIN_GAP_MS`, default 1.2s) with a daily cap (`WA_DAILY_SEND_CAP`, default 1000). Protects your number |
+| **Tool allowlist** | `WA_ALLOWED_TOOLS` exposes only the tools you choose — give an agent read-only access, or send-only, or everything |
+| **Message store** | Every incoming message is persisted on disk (last 200 per chat) — readable anytime via `wa_read_messages` |
+| **`wa_read_messages`** | Real implementation — read recent messages per chat with sender, text and media flags *(advertised upstream, now it exists)* |
+| **`wa_forward_message`** | Native WhatsApp forward, no download/re-upload *(advertised upstream, now it exists)* |
+| **`wa_typing`** | Typing / recording indicators on demand |
+| **`wa_send_sticker`** | Send any local image as a sticker |
+| **`wa_download_media`** | Download media from any stored message |
+| **`wa_privacy`** | View/change last-seen, online, photo, status, read-receipts and group-add privacy |
+| **`wa_update_profile`** | Set profile name, about and photo programmatically |
+| **`wa_autoreply`** | Business auto-responder: business hours (inside/outside texts), per-sender cooldown, DMs only |
+| **`wa_health`** | Uptime, send/receive counters, pacing state — for monitoring |
+| **Docker** | One `docker compose up` with a persistent volume |
+| **Custom pairing code** | Pair with a memorable code — default `VYLUXMCP` |
+| **REAL voice calls** | Optional `zapo-js` layer answers/rejects/ends **actual WhatsApp calls** (WebRTC, MLow codec) — the one thing Baileys can't do. Auto-policy or manual `wa_call_action` |
+
+## The tools (52)
+
+**Messaging** — `wa_status` · `wa_send_text` · `wa_send_image` · `wa_send_document` · `wa_send_poll` · `wa_send_location` · `wa_send_contact` · `wa_send_sticker` · `wa_forward_message` · `wa_delete_message` · `wa_edit_message` · `wa_pin_message` · `wa_react` · `wa_read_messages` · `wa_typing`
+
+**Broadcasts** — `wa_broadcast_chats` (≤60, paced) · `wa_broadcast_groups` (≤60, paced) · `wa_broadcast_channels` (≤20, paced)
+
+**Groups** — `wa_list_groups` · `wa_group_metadata` · `wa_group_create` · `wa_group_rename` · `wa_group_set_description` · `wa_group_settings` · `wa_group_participants` · `wa_group_ephemeral` · `wa_group_join` · `wa_group_leave` · `wa_group_requests` · `wa_group_invite_link`
+
+**Channels (Newsletters)** — `wa_channel_info` · `wa_create_channel` · `wa_update_channel` · `wa_set_channel_picture` · `wa_channel_remove_picture` · `wa_post_channel` · `wa_channel_subscription` · `wa_channel_subscribers` · `wa_channel_fetch_messages` · `wa_channel_admins` · `wa_channel_delete`
+
+**Automation & account** — `wa_schedule_send` · `wa_list_scheduled` · `wa_cancel_scheduled` · `wa_autoreply` · `wa_update_profile` · `wa_privacy` · `wa_profile_picture` · `wa_download_media` · `wa_chat_modify` · `wa_block_user` · `wa_export_session_zip` · `wa_health` · `wa_qr`
+
+**Calls (optional, via zapo-js)** — `wa_calls` · `wa_calls_pair` · `wa_call_action`
+
+## Quick start
+
+```bash
+git clone https://github.com/VYLUXTECH/vylux-wa-mcp.git
+cd vylux-wa-mcp
+npm install
+cp .env.example .env   # set your number
+npm run pair           # shows pairing code VYLUXMCP — enter it on the phone
+npm start              # MCP server on stdio
+```
+
+### Pair by code (no QR scanning)
+
+Set `WA_PHONE_NUMBER` and run `npm run pair` — you'll see:
+
+```
+=== PAIRING CODE for +256700000000:  VYLUXMCP  ===
+```
+
+On the phone: **WhatsApp → Settings → Linked devices → Link a device →
+"Link with phone number instead"** → type the code.
+
+### Claude Desktop / any MCP client
+
+```json
+{
+  "mcpServers": {
+    "whatsapp": {
+      "command": "node",
+      "args": ["/path/to/vylux-wa-mcp/src/index.js"]
+    }
+  }
+}
+```
+
+### Docker (HTTP transport)
+
+```bash
+docker compose up -d          # MCP on http://localhost:3930/mcp
+docker compose exec wa-mcp node src/pair.js   # pair inside the container
+```
+
+## AI auto-reply in 3 lines
+
+```env
+WA_AI_URL=https://your-endpoint/v1
+WA_AI_KEY=your-key
+WA_AI_MODEL=deepseek-v4.1-flash-abliterated
+```
+
+Then enable it once: ask your AI to call `wa_autoreply` with `enabled: true`.
+Incoming DMs get an intelligent reply with a typing indicator, paced and
+cooldown-protected. Works with any OpenAI-compatible endpoint — local models,
+OpenRouter, or your own gateway.
+
+## Real voice calls (the zapo layer)
+
+Baileys can see calls but cannot answer them. **zapo-js** can — it's a full WA
+Web client with a WebRTC voip plugin. Enable it and this server runs a second
+linked device dedicated to calls:
+
+```env
+WA_ENABLE_CALLS=true
+WA_CALL_POLICY=reject   # reject (default) | ignore | accept — auto-handling
+```
+
+```bash
+npm i zapo-js @zapo-js/voip @zapo-js/store-sqlite   # native deps, one-time
+```
+
+Then pair the calls device once: ask your AI to call `wa_calls_pair` with your
+number, enter code `VYLUXMCP` on the phone, done. Now:
+
+- `wa_calls` — live call status + last 10 calls
+- `wa_call_action` — `accept` / `reject` / `end` any call (or `"latest"`)
+- Incoming calls are auto-handled per `WA_CALL_POLICY`
+
+Messaging stays on Baileys (one linked device), calls on zapo (the second) —
+clean separation, no interference.
+
+## Safety model
+
+- **Session stays local** — creds live in `WA_SESSION_DIR`, nothing phones home
+- **Pacing by default** — 1.2s minimum between sends, 1000/day cap (both tunable)
+- **Allowlist** — expose only what your agent needs
+- **DMs only for auto-reply** — never groups, never status, owner number exempt
+- **Audit log** — every mutating action is appended to `audit.log`
+
+## Honest limits
+
+- Baileys is an unofficial library — **ban risk is real**, especially for broadcasts. Only message people who expect to hear from you
+- Messages are stored from pairing time onward — no deep history backfill
+- Encrypted (paid) WhatsApp features are out of scope — this is for your own account
+
+## License
+
+MIT — see [LICENSE](LICENSE). Original server by [Jalalkhan96](https://github.com/Jalalkhan96);
+v2.0 upgrades by **VYLUX TECH**.

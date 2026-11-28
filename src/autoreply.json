@@ -1,0 +1,9 @@
+{
+  "enabled": true,
+  "tz_offset": 3,
+  "start_hour": 8,
+  "end_hour": 20,
+  "cooldown_h": 6,
+  "inside": "Hi! Thanks for reaching out to VYLUX TECH. We build web & mobile apps, AI, automation bots, fintech and cybersecurity solutions. Tell us a bit about your project and we'll get right back to you. Portfolio: https://vyluxtech.com",
+  "outside": "Hi! Thanks for reaching out to VYLUX TECH. Our team is offline right now — we'll reply first thing during business hours (8am–8pm EAT). For our work: https://vyluxtech.com"
+}

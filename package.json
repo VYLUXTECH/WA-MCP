@@ -1,0 +1,54 @@
+{
+  "name": "vylux-wa-mcp",
+  "version": "2.0.0",
+  "description": "MCP server that gives AI agents full, safe access to a WhatsApp account via Baileys — 52 tools: messaging, groups, channels, AI auto-reply, anti-ban pacing, profile & privacy control. By VYLUX TECH.",
+  "type": "commonjs",
+  "main": "src/index.js",
+  "bin": {
+    "vylux-wa-mcp": "src/index.js"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "pair": "node src/pair.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.17.0",
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "https-proxy-agent": "^7.0.6",
+    "pino": "^9.0.0",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0",
+    "zod": "^3.23.0"
+  },
+  "license": "MIT",
+  "author": "VYLUX TECH <vyluxtech.com>",
+  "keywords": [
+    "whatsapp",
+    "mcp",
+    "model-context-protocol",
+    "baileys",
+    "claude",
+    "ai-agent",
+    "vylux",
+    "chatbot",
+    "automation"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jalalkhan96/whatsapp-baileys-mcp.git"
+  },
+  "homepage": "https://github.com/Jalalkhan96/whatsapp-baileys-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/Jalalkhan96/whatsapp-baileys-mcp/issues"
+  },
+  "optionalDependencies": {
+    "@roamhq/wrtc": "^0.10.0",
+    "@zapo-js/store-sqlite": "^1.3.0",
+    "@zapo-js/voip": "^1.4.0",
+    "better-sqlite3": "^13.2.0",
+    "zapo-js": "^1.12.2"
+  }
+}

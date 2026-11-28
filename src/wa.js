@@ -1,0 +1,243 @@
+'use strict';
+/*
+ * wa.js — Baileys connection manager for the WhatsApp MCP server.
+ * One shared socket, multi-file auth state on disk, auto-reconnect.
+ * ALL logging goes to stderr (stdout belongs to the MCP protocol).
+ */
+const fs = require('fs');
+const path = require('path');
+const pino = require('pino');
+
+const SESSION_DIR = process.env.WA_SESSION_DIR || path.join(__dirname, '..', 'session');
+const PHONE = (process.env.WA_PHONE_NUMBER || '').replace(/\D/g, ''); // for pairing-code login
+const AUTOCONNECT = process.env.WA_AUTOCONNECT !== '0';
+
+const log = (...a) => console.error('[wa-mcp]', ...a);
+
+// Sandbox/hosts behind an HTTP(S) proxy: route the WhatsApp WebSocket
+// through it (Baileys accepts a custom agent). No proxy env -> undefined.
+function proxyAgent() {
+  const url = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.ALL_PROXY || process.env.all_proxy;
+  if (!url) return undefined;
+  try {
+    const { HttpsProxyAgent } = require('https-proxy-agent');
+    return new HttpsProxyAgent(url);
+  } catch (e) { log('proxy agent unavailable:', e.message); return undefined; }
+}
+
+let sock = null;
+let status = 'disconnected'; // disconnected | connecting | qr | pairing | open
+let me = null;                // { id, name } once connected
+let pairingCode = null;
+let qrString = null;
+const chats = new Map();      // jid -> { id, name, unreadCount, conversationTimestamp }
+const startedAt = Date.now();
+
+function getStatus() {
+  return {
+    status,
+    me,
+    phone_configured: !!PHONE,
+    session_dir: SESSION_DIR,
+    session_exists: fs.existsSync(path.join(SESSION_DIR, 'creds.json')),
+    chats_known: chats.size,
+    pairing_code: status === 'pairing' ? pairingCode : undefined,
+    uptime_s: Math.round((Date.now() - startedAt) / 1000)
+  };
+}
+function getQr() { return qrString; }
+function getSock() { return sock; }
+function getChats() { return Array.from(chats.values()); }
+function requireSock() {
+  if (!sock || status !== 'open') {
+    throw new Error('WhatsApp is not connected (status: ' + status + '). Pair the number first: run `npm run pair` or set WA_PHONE_NUMBER and restart.');
+  }
+  return sock;
+}
+
+async function connect() {
+  if (!AUTOCONNECT) { status = 'disconnected'; log('WA_AUTOCONNECT=0 — staying offline (protocol test mode).'); return; }
+  const {
+    default: makeWASocket,
+    useMultiFileAuthState,
+    DisconnectReason,
+    fetchLatestBaileysVersion
+  } = require('@whiskeysockets/baileys');
+
+  if (!fs.existsSync(SESSION_DIR)) fs.mkdirSync(SESSION_DIR, { recursive: true });
+  const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
+  let version;
+  try { version = (await fetchLatestBaileysVersion()).version; } catch (_) { version = undefined; }
+
+  status = 'connecting';
+  sock = makeWASocket({
+    version,
+    auth: state,
+    agent: proxyAgent(),
+    logger: pino({ level: 'silent' }),
+    printQRInTerminal: false,
+    browser: ['WhatsApp MCP', 'Chrome', '1.0.0'],
+    syncFullHistory: false,
+    markOnlineOnConnect: false
+  });
+
+  sock.ev.on('creds.update', saveCreds);
+
+  // ── VYLUX upgrades: anti-ban pacing, counters, stats ──
+  const PACING = {
+    minGapMs: parseInt(process.env.WA_SEND_MIN_GAP_MS || '1200', 10),
+    dailyCap: parseInt(process.env.WA_DAILY_SEND_CAP || '1000', 10), // 0 = unlimited
+    day: new Date().toISOString().slice(0, 10),
+    sentToday: 0,
+    lastSend: 0,
+  };
+  const stats = { started: Date.now(), sent: 0, received: 0, autoreplies: 0 };
+  const _origSend = sock.sendMessage.bind(sock);
+  sock.sendMessage = async (jid, content, opts) => {
+    const now = Date.now();
+    const today = new Date(now).toISOString().slice(0, 10);
+    if (today !== PACING.day) { PACING.day = today; PACING.sentToday = 0; }
+    if (PACING.dailyCap > 0 && PACING.sentToday >= PACING.dailyCap) {
+      throw new Error('daily send cap reached (' + PACING.dailyCap + ') — protects the number from bans; raise WA_DAILY_SEND_CAP if you really need more');
+    }
+    const wait = PACING.lastSend + PACING.minGapMs - now;
+    if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    const r = await _origSend(jid, content, opts);
+    PACING.lastSend = Date.now();
+    PACING.sentToday++; stats.sent++;
+    return r;
+  };
+
+  // ── business auto-responder (config: autoreply.json next to this file) ──
+  const AR_FILE = path.join(__dirname, 'autoreply.json');
+  const arRead = () => { try { return JSON.parse(fs.readFileSync(AR_FILE, 'utf8')); } catch (_) { return null; } };
+  const arState = {}; // jid -> last reply ts
+  const arHist = {};  // jid -> [{role, content}] recent AI context
+  sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    try {
+      if (type !== 'notify') return;
+      for (const m of messages) {
+        try { storeMessage(m); } catch (_) {}
+        if (!m.key || m.key.fromMe) stats.received++;
+      }
+      const cfg = arRead();
+      if (!cfg || !cfg.enabled) return;
+      for (const m of messages) {
+        if (!m.key || m.key.fromMe) continue;
+        const jid = m.key.remoteJid || '';
+        if (!jid.endsWith('@s.whatsapp.net')) continue;          // DMs only — never auto-reply in groups/status
+        if (m.key.remoteJid === 'status@broadcast') continue;
+        const text = (m.message && (m.message.conversation
+          || m.message.extendedTextMessage && m.message.extendedTextMessage.text)) || '';
+        if (!text) continue;
+        const now = Date.now();
+        const last = arState[jid] || 0;
+        const cooldownMs = (cfg.cooldown_h || 6) * 3600 * 1000;
+        if (now - last < cooldownMs) continue;
+        // business hours in cfg.tz_offset hours from UTC
+        const hour = ((new Date().getUTCHours() + (cfg.tz_offset || 0)) % 24 + 24) % 24;
+        const inHours = hour >= (cfg.start_hour || 8) && hour < (cfg.end_hour || 20);
+        const body = (inHours ? cfg.inside : cfg.outside) || cfg.inside;
+        if (!body) continue;
+        arState[jid] = now;
+        stats.received++;
+        let body2 = body;
+        // AI mode: an OpenAI-compatible endpoint (e.g. WA_AI_URL) answers instead of the static text
+        if (cfg.ai && cfg.ai.enabled && process.env.WA_AI_URL) {
+          try {
+            await sock.sendPresenceUpdate('composing', jid); // human "typing…" feel
+            const sys = cfg.ai.system || 'You are the WhatsApp assistant of VYLUX TECH (vyluxtech.com). Reply briefly and helpfully.';
+            const history = (arHist[jid] || []).slice(-6);
+            history.push({ role: 'user', content: text.slice(0, 2000) });
+            const r0 = await fetch(process.env.WA_AI_URL.replace(/\/$/, '') + '/chat/completions', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...(process.env.WA_AI_KEY ? { Authorization: 'Bearer ' + process.env.WA_AI_KEY } : {}) },
+              body: JSON.stringify({ model: process.env.WA_AI_MODEL || 'deepseek-v4.1-flash-abliterated',
+                messages: [{ role: 'system', content: sys }, ...history], max_tokens: 300 }),
+              signal: AbortSignal.timeout(60000),
+            });
+            const d0 = await r0.json();
+            const reply = d0 && d0.choices && d0.choices[0] && d0.choices[0].message && d0.choices[0].message.content;
+            if (reply) { body2 = reply.trim(); history.push({ role: 'assistant', content: body2 }); arHist[jid] = history.slice(-8); }
+          } catch (e) { log('[autoreply] AI failed, using static:', e.message); }
+        }
+        await sock.sendMessage(jid, { text: body2 });
+        stats.autoreplies++;
+        await sock.sendPresenceUpdate('paused', jid).catch(() => {});
+        log('[autoreply] ->', jid, inHours ? '(hours)' : '(after hours)');
+      }
+    } catch (e) { log('[autoreply] err:', e.message); }
+  });
+
+  sock.ev.on('connection.update', async (u) => {
+    const { connection, lastDisconnect, qr } = u;
+    if (qr) {
+      qrString = qr;
+      if (!state.creds.registered && PHONE && !pairingCode) {
+        status = 'pairing';
+        try {
+          pairingCode = await sock.requestPairingCode(PHONE, process.env.WA_PAIR_CODE || 'VYLUXMCP');
+          log('PAIRING CODE for +' + PHONE + ': ' + pairingCode + '  (WhatsApp → Linked devices → Link with phone number)');
+        } catch (e) { log('pairing code request failed:', e.message); status = 'qr'; }
+      } else {
+        status = 'qr';
+        log('QR received — run `npm run pair` in a terminal to scan it, or read wa_qr via MCP.');
+      }
+    }
+    if (connection === 'open') {
+      status = 'open';
+      me = { id: sock.user && sock.user.id, name: sock.user && sock.user.name };
+      log('connected as', JSON.stringify(me));
+    }
+    if (connection === 'close') {
+      pairingCode = null; // a pairing code dies with its socket session
+      qrString = null;
+      const code = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode;
+      const loggedOut = code === DisconnectReason.loggedOut;
+      status = 'disconnected';
+      log('connection closed, code', code, loggedOut ? '(logged out — delete session dir and pair again)' : '— reconnecting in 3s');
+      if (!loggedOut) setTimeout(() => connect().catch((e) => log('reconnect failed:', e.message)), 3000);
+    }
+  });
+
+  sock.ev.on('chats.upsert', (list) => {
+    for (const c of list || []) {
+      if (c && c.id) chats.set(c.id, {
+        id: c.id,
+        name: c.name || '',
+        unreadCount: c.unreadCount || 0,
+        conversationTimestamp: c.conversationTimestamp || 0
+      });
+    }
+  });
+  sock.ev.on('chats.update', (list) => {
+    for (const c of list || []) {
+      if (c && c.id) chats.set(c.id, Object.assign({}, chats.get(c.id), c));
+    }
+  });
+}
+
+// ── message store (VYLUX): last 200 messages per chat, on disk ──
+const STORE_DIR = path.join(SESSION_DIR, 'store');
+function storeMessage(m) {
+  try {
+    const jid = m.key && m.key.remoteJid;
+    if (!jid || jid === 'status@broadcast' || jid.endsWith('@newsletter')) return;
+    const dir = path.join(STORE_DIR, jid.replace(/[^A-Za-z0-9@._-]/g, '_'));
+    fs.mkdirSync(dir, { recursive: true });
+    const id = (m.key.id || Date.now()) + '.json';
+    fs.writeFileSync(path.join(dir, id), JSON.stringify(m));
+    const files = fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort();
+    if (files.length > 200) for (const f of files.slice(0, files.length - 200)) { try { fs.unlinkSync(path.join(dir, f)); } catch (_) {} }
+  } catch (_) {}
+}
+function getStoreMessages(jid, limit) {
+  try {
+    const dir = path.join(STORE_DIR, String(jid).replace(/[^A-Za-z0-9@._-]/g, '_'));
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort()
+      .slice(-(limit || 50)).map(f => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (_) { return null; } }).filter(Boolean);
+  } catch (_) { return []; }
+}
+const getStats = () => ({ uptime_s: Math.round((Date.now() - stats.started) / 1000), sent: stats.sent, received: stats.received, autoreplies: stats.autoreplies, sent_today: PACING.sentToday, daily_cap: PACING.dailyCap, min_gap_ms: PACING.minGapMs });
+module.exports = { connect, getStatus, getSock, requireSock, getChats, getQr, SESSION_DIR, getStats, getStoreMessages };

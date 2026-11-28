@@ -1,0 +1,8 @@
+node_modules/
+session/
+session.zip
+downloads/
+audit.log
+*.log
+.env
+data/
